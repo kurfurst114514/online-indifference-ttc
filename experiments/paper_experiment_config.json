@@ -1,0 +1,9 @@
+{
+  "seed": 202609071931,
+  "main": {"sizes": [100, 300, 1000], "vacancy_rates": [0.0, 0.1, 0.3, 0.5], "tie_probabilities": [0.0, 0.25, 0.5, 0.75, 0.9, 1.0], "popularities": [0.0, 2.0], "density": 5, "trials": 40},
+  "capacity": {"sizes": [1000], "vacancy_rates": [0.1, 0.3, 0.5], "tie_probabilities": [0.5, 0.9], "popularities": [0.0, 2.0], "densities": [2, 10, 20], "trials": 20},
+  "timing": {"sizes": [300, 1000], "vacancy_rates": [0.3], "tie_probabilities": [0.5, 0.9], "popularities": [0.0, 2.0], "density": 5, "widths": [0.1, 0.8], "trials": 20},
+  "scale": {"sizes": [2000, 3000], "vacancy_rates": [0.3], "tie_probabilities": [0.25, 0.75], "popularities": [0.0, 2.0], "density": 5, "trials": 8},
+  "empirical": {"datasets": ["sushi", "agh2003", "agh2004", "mariner"], "sushi_sizes": [100, 300, 1000], "mariner_sizes": [300, 1000], "vacancy_rates": [0.1, 0.3, 0.5], "tie_probabilities": [0.0, 0.25, 0.5, 0.75, 0.9], "trials": 40},
+  "confirmation": {"seed": 202609079999, "trials": 200, "rule": "Select the main-grid cell with the largest paired mean relative gain separately for each IC, plus the cell maximizing the minimum of the three IC gains; require 0<p<1 and vacancy>0. Deduplicate cells and evaluate all methods on independent confirmation seeds. Retain every main-grid cell in supplemental CSV tables."}
+}

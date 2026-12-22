@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+experiments/data/
+experiments/screening/
+experiments/confirmation/
+experiments/robustness/
+experiments/report/
+experiments/ic_audit.json
+experiments/favorable_scenarios.json

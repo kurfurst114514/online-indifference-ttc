@@ -1,0 +1,10 @@
+{
+  "n": 1000,
+  "vacancy_rates": [0.1, 0.3, 0.5],
+  "tie_probabilities": [0.5, 0.9],
+  "popularities": [0.0, 2.0],
+  "first_trials": 10,
+  "scheduled_intervals": [5, 10, 20, 50, 100],
+  "thresholds": [0.25, 0.5, 0.75],
+  "rule": "Reuse all 120 matching main-grid markets. Evaluate the fixed parameter list, including exact reproduction checks at K=10 and threshold=0.5. No parameter selection for the headline baseline; report all tested values. Added before inspecting full-grid welfare results."
+}
