@@ -1,7 +1,8 @@
-"""School-count implementations of the three mechanisms in main_completed.tex.
+"""School-count implementations of the three singleton mechanisms.
 
-The original experiment modules are intentionally not modified. Capacity-unit
-IDs are an internal adapter representation, never additional preference types.
+The reported results used the experiment code at Git revision f2d6536.
+Subsequent S1/S3 changes affect the offline benchmark and batch trades.
+Capacity-unit IDs are internal and never additional preference types.
 """
 from dataclasses import replace
 

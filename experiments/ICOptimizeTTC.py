@@ -4,11 +4,9 @@ MONOTONE school menus use the capacitated model: copies of a school are
 indistinguishable to every student. An exhausted public school never reopens.
 Its abandoned endowments are parked, not made available to future arrivals.
 """
-from collections import Counter
-
 import numpy as np
 from ICTimingTTC import appointment_batches, partition_batches, validate_commitments
-from VacancyTTC import trade, run_online
+from VacancyTTC import batch_school_order, trade, run_online
 
 
 CANDIDATES = {
@@ -50,17 +48,10 @@ def monotone_menu(instance, policy='history', audit=False, support_guard=False):
     trace=[]
     for t,group,_ in schedule(instance,'s_monotone'):
         i=group[0]
-        counts=Counter(instance.seat_schools[h] for h in public)
-        before=set(counts)
-        if policy == 'history':
-            demand=history_sum/max(1,len(final))
-            dummy=sorted(public,key=lambda h:((counts[instance.seat_schools[h]]==1) if support_guard else 0,
-                         demand[instance.seat_schools[h]]/(1+counts[instance.seat_schools[h]]),h))
-        elif policy == 'baseline':
-            dummy=sorted(public,key=lambda h:((counts[instance.seat_schools[h]]==1),-counts[instance.seat_schools[h]],h)) if support_guard else sorted(public)
-        else:
-            raise ValueError(policy)
-        partial,remaining=trade(instance,[i],public,dummy)
+        before = {instance.seat_schools[h] for h in public}
+        order = batch_school_order(instance, public, policy, history_sum, len(final),
+                                   guard=support_guard)
+        partial, remaining = trade(instance, [i], public, school_order=order)
         # A released original seat cannot introduce or reopen a school type.
         newly_parked={h for h in remaining if instance.seat_schools[h] not in before}
         parked.update(newly_parked)

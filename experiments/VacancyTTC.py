@@ -1,11 +1,10 @@
-"""Capacitated housing markets and history-guided public-vacancy TTC.
+"""School-capacity TTC for batches with public vacancies (Algorithms S1 and S3).
 
-Real endowments and the priority of all real and dummy students are fixed.
-Only the bijection from currently PUBLIC seats to indifferent dummy owners is
-changed by the history policy.  Uncommitted reports never enter its scores.
+Seat IDs keep track of available units between batches. S1 trades at school
+level and S3 orders schools using only reports from earlier commitments.
 """
 from dataclasses import dataclass
-from collections import Counter
+from collections import defaultdict
 from typing import List
 import os
 
@@ -110,47 +109,67 @@ def batches(instance, partition, intervals=10):
     return result
 
 
-def trade(instance, group, public_seats, dummy_seats, reference_singletons=False):
-    """Exact adapter to Algorithm 1. Singleton shortcut is proved by its graph.
+def batch_school_order(instance, public, policy, history_sum, history_count, guard=False):
+    """Compute O before the trade. Only public seats contribute to b."""
+    if policy not in ("baseline", "history"):
+        raise ValueError(policy)
+    if policy == "baseline" and not guard:
+        return list(range(instance.m))
+    b = np.bincount([instance.seat_schools[s] for s in public], minlength=instance.m)
+    scores = (history_sum / max(1, history_count) / (1 + b)
+              if policy == "history" else np.zeros(instance.m))
+    return sorted(range(instance.m), key=lambda h: (guard and b[h] == 1, scores[h], h))
 
-    If the real student owns a top available seat, all vertices are satisfied
-    and she keeps it. Otherwise every indifferent dummy points to the sole
-    unsatisfied real student, who takes the earliest-dummy-owned top seat.
-    """
+
+def trade(instance, group, public_seats, *, school_order=None, reference_singletons=False):
+    """Run S1 on this group's endowments and public capacity only."""
+    if school_order is None:
+        school_order = list(range(instance.m))
+    by_school = defaultdict(list)
+    for seat in sorted(public_seats, reverse=True):
+        by_school[instance.seat_schools[seat]].append(seat)
+
     if len(group) == 1 and not reference_singletons:
         i = group[0]
         own = instance.endowments[i]
-        candidates = [own] + list(dummy_seats)
-        best_rank = min(instance.ranks[i, instance.seat_schools[h]] for h in candidates)
-        chosen = next(h for h in candidates if instance.ranks[i, instance.seat_schools[h]] == best_rank)
-        new_public = set(public_seats)
-        if chosen != own:
-            new_public.remove(chosen)
-            new_public.add(own)
-        return {i: chosen}, new_public
-    group_set = set(group)
-    real_order = [i for i in instance.priority if i in group_set]
-    available = sorted([instance.endowments[i] for i in real_order] + list(public_seats))
-    local = {h: k for k, h in enumerate(available)}
-    endowments = [local[instance.endowments[i]] for i in real_order] + [local[h] for h in dummy_seats]
+        # S1 retains the endowment if best. Other ties follow O.
+        menu = [instance.seat_schools[own]] + [h for h in school_order if h in by_school]
+        best = min(menu, key=instance.ranks[i].__getitem__)
+        if best == instance.seat_schools[own]:
+            return {i: own}, set(public_seats)
+        seat = by_school[best].pop()
+        return {i: seat}, (set(public_seats) - {seat}) | {own}
+
+    members = set(group)
+    students = [i for i in instance.priority if i in members]
+    own = [instance.seat_schools[instance.endowments[i]] for i in students]
+    capacities = np.bincount(own, minlength=instance.m)
+    for h, seats in by_school.items():
+        capacities[h] += len(seats)
+
+    # Local student indices already follow R restricted to this batch.
+    priority = list(range(len(students)))
     if os.environ.get("VACANCY_FAST_TTC") == "1":
         from FastOfflineIndiffTTC import offline_ttc_ranks
-        ranks = np.ones((len(available),len(available)),dtype=np.int32)
-        ranks[:len(real_order)] = instance.ranks[np.ix_(real_order,[instance.seat_schools[h] for h in available])]
-        result = offline_ttc_ranks(ranks,endowments,list(range(len(available))))
-        matching = {i:available[result[k]] for k,i in enumerate(real_order)}
-        return matching,{available[result[k]] for k in range(len(real_order),len(available))}
-    by_school = {}
-    for h in available:
-        by_school.setdefault(instance.seat_schools[h], []).append(local[h])
-    profiles = []
-    for i in real_order:
-        tiers = [[k for h in tier for k in by_school.get(h, [])] for tier in instance.preferences[i]]
-        profiles.append([tier for tier in tiers if tier])
-    profiles += [[list(range(len(available)))]] * len(public_seats)
-    result = offline_indifference_ttc(profiles, endowments, list(range(len(available))))
-    matching = {i: available[result[k]] for k, i in enumerate(real_order)}
-    return matching, {available[result[k]] for k in range(len(real_order), len(available))}
+        schools = offline_ttc_ranks(instance.ranks[students], own, priority,
+                                    capacities=capacities, school_order=school_order)
+    else:
+        profiles = [instance.preferences[i] for i in students]
+        schools = offline_indifference_ttc(profiles, own, priority,
+                                           capacities=capacities, school_order=school_order)
+
+    # Keep unchanged endowments and distribute released units deterministically.
+    # Leftover units implement b'_h = q^U_h - |nu^{-1}(h)|.
+    matching = {}
+    for k, i in enumerate(students):
+        if schools[k] == own[k]:
+            matching[i] = instance.endowments[i]
+        else:
+            by_school[own[k]].append(instance.endowments[i])
+    for k, i in enumerate(students):
+        if i not in matching:
+            matching[i] = by_school[schools[k]].pop()
+    return matching, {seat for seats in by_school.values() for seat in seats}
 
 
 def run_online(instance, commitments, policy, audit=False, reference_singletons=False):
@@ -162,22 +181,15 @@ def run_online(instance, commitments, policy, audit=False, reference_singletons=
     for time, group, do_trade in commitments:
         if not do_trade:
             partial = {i: instance.endowments[i] for i in group}
-            dummy_seats = sorted(public)
+            order = None
         else:
-            counts = Counter(instance.seat_schools[h] for h in public)
-            if policy == "history":
-                demand = history_sum / max(1, history_count)
-                dummy_seats = sorted(public, key=lambda h: (demand[instance.seat_schools[h]] /
-                                     (1 + counts[instance.seat_schools[h]]), h))
-            elif policy == "baseline":
-                dummy_seats = sorted(public)
-            else:
-                raise ValueError(policy)
-            partial, public = trade(instance, group, public, dummy_seats, reference_singletons)
+            order = batch_school_order(instance, public, policy, history_sum, history_count)
+            partial, public = trade(instance, group, public, school_order=order,
+                                    reference_singletons=reference_singletons)
         assert not set(final).intersection(partial)
         if audit:
             trace.append({"time": time, "group": group, "ttc": do_trade,
-                          "history_count_before": history_count, "dummy_endowments": dummy_seats,
+                          "history_count_before": history_count, "school_order": order,
                           "assigned": partial, "public_after": sorted(public)})
         final.update(partial)
         # Only NOW are this batch's reports allowed to affect later policies.
@@ -196,7 +208,7 @@ def weight(instance, matching):
 
 
 def offline_benchmark(instance):
-    matching, _ = trade(instance, list(range(instance.n)), set(instance.vacancies), sorted(instance.vacancies))
+    matching, _ = trade(instance, list(range(instance.n)), set(instance.vacancies))
     return matching
 
 

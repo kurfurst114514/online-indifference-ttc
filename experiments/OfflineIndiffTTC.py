@@ -1,7 +1,9 @@
-"""Standalone implementation of Algorithm 1: Offline Indifference TTC."""
+"""Standalone implementation of Algorithm S1: Offline Indifference TTC."""
 
 from __future__ import annotations
 
+from collections import Counter
+from numbers import Integral
 from typing import Dict, List, Literal, Mapping, Optional, Sequence, Set, Tuple, Union, overload
 
 
@@ -24,8 +26,9 @@ def minimum_weight_ir_matching(
     domain.  A small dynamic-programming assignment solver is used so the
     baseline does not depend on optional third-party packages.
     """
-    prefs, endowments, _ = _validate_inputs(preferences, initial_matching, None)
-    n = len(prefs)
+    n = len(preferences)
+    endowments, _, _, _ = _market_inputs(n, initial_matching, None, None, None)
+    prefs = _validate_preferences(preferences, n)
     ranks: List[Dict[SchoolId, int]] = []
     for preference in prefs:
         rank_map: Dict[SchoolId, int] = {}
@@ -73,6 +76,8 @@ def offline_indifference_ttc(
     ] = None,
     priority: Optional[Sequence[StudentId]] = None,
     return_trace: Literal[False] = False,
+    *, capacities: Optional[Sequence[int]] = None,
+    school_order: Optional[Sequence[SchoolId]] = None,
 ) -> Dict[StudentId, SchoolId]: ...
 
 
@@ -84,6 +89,8 @@ def offline_indifference_ttc(
     ],
     priority: Optional[Sequence[StudentId]],
     return_trace: Literal[True],
+    *, capacities: Optional[Sequence[int]] = None,
+    school_order: Optional[Sequence[SchoolId]] = None,
 ) -> Tuple[Dict[StudentId, SchoolId], Trace]: ...
 
 
@@ -94,178 +101,151 @@ def offline_indifference_ttc(
     ] = None,
     priority: Optional[Sequence[StudentId]] = None,
     return_trace: bool = False,
+    *,
+    capacities: Optional[Sequence[int]] = None,
+    school_order: Optional[Sequence[SchoolId]] = None,
 ) -> Union[Dict[StudentId, SchoolId], Tuple[Dict[StudentId, SchoolId], Trace]]:
-    """Run the Offline Indifference TTC algorithm from the supplied PDF.
+    """Algorithm S1 on schools, with separate student and school orders.
 
-    Args:
-        preferences: Ordered indifference classes for every student.  For
-            example ``[[1, 2], [0]]`` represents ``1 ~ 2 > 0``.
-        initial_matching: Initial matching mu_0.  A sequence maps its index to
-            its value; a mapping can be passed directly.  The default is the
-            identity matching.
-        priority: Student priority order R, highest priority first.  The
-            default is ``[0, 1, ..., n-1]``.
-        return_trace: If true, return ``(pi, trace)`` instead of only ``pi``.
-
-    Returns:
-        The final matching pi, optionally accompanied by the round trace.
-
-    The function implements Algorithm 1 directly: construct the multi-edge
-    graph G, finalize satisfied terminal sinks, or extend R and trade every
-    cycle in the reduced graph G'.
+    School IDs index capacities. Preferences list every school once in
+    descending tiers, including any schools with zero capacity. Omitting
+    capacities gives the original one-school-per-student interface.
     """
-
-    prefs, mu, order = _validate_inputs(preferences, initial_matching, priority)
-    students = set(range(len(prefs)))
-    pi: Dict[StudentId, SchoolId] = {}
-    unassigned = set(students)
+    n = len(preferences)
+    mu, students, remaining, schools = _market_inputs(
+        n, initial_matching, priority, capacities, school_order
+    )
+    prefs = _validate_preferences(preferences, len(remaining))
     trace: Trace = []
+    while students:
+        schools = [h for h in schools if remaining[h]]
+        holders = {h: set() for h in schools}
+        for i in students:
+            holders[mu[i]].add(i)
 
-    while unassigned:
-        graph, satisfied = _build_graph(prefs, unassigned, mu)
-        terminal_sinks = _terminal_sinks(graph, satisfied)
+        # Student nodes are i, school nodes are n + h. An undersubscribed
+        # school can give a place to any active student without a release.
+        active = set(students)
+        graph = {n + h: active if len(owners) < remaining[h] else owners
+                 for h, owners in holders.items()}
+        unsatisfied = set()
+        for i in students:
+            for tier in prefs[i]:
+                best = {n + h for h in tier if remaining[h]}
+                if best:
+                    break
+            graph[i] = best
+            if n + mu[i] not in best:
+                unsatisfied.add(i)
 
-        if terminal_sinks:
-            finalized = set().union(*terminal_sinks)
-            for student in finalized:
-                pi[student] = mu[student]
-            unassigned.difference_update(finalized)
-            trace.append(
-                {
-                    "action": "finalize_terminal_sinks",
-                    "terminal_sinks": [sorted(component) for component in terminal_sinks],
-                    "matching": dict(mu),
-                }
-            )
+        sinks = [
+            component & active
+            for component in _strongly_connected_components(graph)
+            if component.isdisjoint(unsatisfied)
+            and all(graph[v] <= component for v in component)
+        ]
+        if sinks:
+            finalized = set().union(*sinks)
+            for i in finalized:
+                remaining[mu[i]] -= 1
+            students = [i for i in students if i not in finalized]
+            if return_trace:
+                trace.append({"action": "finalize_terminal_sinks",
+                              "terminal_sinks": [sorted(sink) for sink in sinks],
+                              "matching": dict(enumerate(mu))})
             continue
 
-        unsatisfied = unassigned - satisfied
-        order = _extend_priority(order, unsatisfied, graph, unassigned)
-        rank = {student: index for index, student in enumerate(order)}
-        reduced_graph = {
-            student: min(graph[student], key=rank.__getitem__)
-            for student in unassigned
-        }
-        cycles = _functional_cycles(reduced_graph)
-        if not cycles:
-            raise RuntimeError("the reduced graph G' contains no cycle")
-
-        old_mu = dict(mu)
-        cycle_students = set().union(*cycles)
+        students, schools = _extend_orders(students, schools, unsatisfied, graph, n)
+        school_rank = {n + h: k for k, h in enumerate(schools)}
+        student_rank = {i: k for k, i in enumerate(students)}
+        target = {i: min(graph[i], key=school_rank.__getitem__) for i in students}
+        successor = {i: min(graph[target[i]], key=student_rank.__getitem__)
+                     for i in students}
+        cycles = _functional_cycles(successor)
         for cycle in cycles:
-            for student in cycle:
-                mu[student] = old_mu[reduced_graph[student]]
+            for i in cycle:
+                # For a school with spare capacity its successor need not
+                # own a place there. Assign the school on the outgoing edge.
+                mu[i] = target[i] - n
+        students = _move_cycles_last(students, cycles)
+        if return_trace:
+            trace.append({"action": "trade_cycles",
+                          "cycles": [_ordered_cycle(c, successor) for c in cycles],
+                          "matching": dict(enumerate(mu)),
+                          "priority": students.copy(), "school_order": schools.copy()})
 
-        order = [s for s in order if s not in cycle_students] + [
-            s for s in order if s in cycle_students
-        ]
-        trace.append(
-            {
-                "action": "trade_cycles",
-                "cycles": [_ordered_cycle(cycle, reduced_graph) for cycle in cycles],
-                "matching": dict(mu),
-                "priority": list(order),
-            }
-        )
-
-    result = dict(pi)
+    result = dict(enumerate(mu))
     return (result, trace) if return_trace else result
 
 
-def _validate_inputs(
-    preferences: Sequence[Preference],
-    initial_matching: Optional[
-        Union[Sequence[SchoolId], Mapping[StudentId, SchoolId]]
-    ],
-    priority: Optional[Sequence[StudentId]],
-) -> Tuple[List[List[List[SchoolId]]], Dict[StudentId, SchoolId], List[StudentId]]:
-    n = len(preferences)
-    if n == 0:
-        raise ValueError("preferences must contain at least one student")
-    expected = list(range(n))
+def _market_inputs(n, initial_matching, priority, capacities, school_order):
+    """Copy invocation-local S1 state. Neither priority persists across calls."""
+    if not n:
+        raise ValueError("at least one student is required")
+    students = list(range(n))
+    if initial_matching is None:
+        mu = students.copy()
+    elif isinstance(initial_matching, Mapping):
+        if set(initial_matching) != set(students):
+            raise ValueError("initial_matching must cover every student")
+        mu = [initial_matching[i] for i in students]
+    else:
+        mu = list(initial_matching)
+    remaining = [1] * n if capacities is None else list(capacities)
+    if any(not isinstance(c, Integral) or c < 0 for c in remaining):
+        raise ValueError("capacities must be nonnegative integers")
+    if len(mu) != n or any(not isinstance(h, Integral) or not 0 <= h < len(remaining)
+                           for h in mu):
+        raise ValueError("initial_matching must give every student a valid school")
+    if any(count > remaining[h] for h, count in Counter(mu).items()):
+        raise ValueError("initial_matching exceeds school capacity")
+    schools = list(range(len(remaining)))
+    r = students if priority is None else list(priority)
+    o = schools if school_order is None else list(school_order)
+    if sorted(r) != students or sorted(o) != schools:
+        raise ValueError("R and O must permute the students and schools respectively")
+    return mu, r, remaining, o
 
-    prefs: List[List[List[SchoolId]]] = []
+
+def _validate_preferences(preferences, m):
+    prefs = []
+    expected = list(range(m))
     for student, preference in enumerate(preferences):
         tiers = [list(tier) for tier in preference]
-        flattened = [school for tier in tiers for school in tier]
         if not tiers or any(not tier for tier in tiers):
             raise ValueError(f"student {student} has an empty indifference class")
-        if sorted(flattened) != expected:
-            raise ValueError(
-                f"student {student}'s preference must contain every school once"
-            )
+        if sorted(h for tier in tiers for h in tier) != expected:
+            raise ValueError(f"student {student}'s preference must contain every school once")
         prefs.append(tiers)
-
-    if initial_matching is None:
-        mu = dict(enumerate(expected))
-    elif isinstance(initial_matching, Mapping):
-        mu = dict(initial_matching)
-    else:
-        mu = dict(enumerate(initial_matching))
-    if set(mu) != set(expected) or sorted(mu.values()) != expected:
-        raise ValueError("initial_matching must be a student-school bijection")
-
-    order = expected if priority is None else list(priority)
-    if sorted(order) != expected:
-        raise ValueError("priority must be a permutation of all students")
-    return prefs, mu, order
+    return prefs
 
 
-def _build_graph(
-    preferences: Sequence[Preference],
-    unassigned: Set[StudentId],
-    matching: Mapping[StudentId, SchoolId],
-) -> Tuple[Dict[StudentId, Set[StudentId]], Set[StudentId]]:
-    owner = {matching[student]: student for student in unassigned}
-    available_schools = set(owner)
-    graph: Dict[StudentId, Set[StudentId]] = {}
-    satisfied: Set[StudentId] = set()
-
-    for student in unassigned:
-        favorite_schools: Set[SchoolId] = set()
-        for indifference_class in preferences[student]:
-            favorite_schools = set(indifference_class) & available_schools
-            if favorite_schools:
-                break
-        if not favorite_schools:
-            raise RuntimeError(f"student {student} has no available school")
-        graph[student] = {owner[school] for school in favorite_schools}
-        if matching[student] in favorite_schools:
-            satisfied.add(student)
-    return graph, satisfied
+def _extend_orders(students, schools, unsatisfied, graph, n):
+    """Append alternating layers, respecting the previous R and O within each."""
+    r = [i for i in students if i in unsatisfied]
+    o = []
+    ordered = set(r)
+    while len(ordered) < len(graph):
+        before = len(ordered)
+        layer = [h for h in schools if n + h not in ordered
+                 and not graph[n + h].isdisjoint(ordered)]
+        o.extend(layer)
+        ordered.update(n + h for h in layer)
+        layer = [i for i in students if i not in ordered
+                 and not graph[i].isdisjoint(ordered)]
+        r.extend(layer)
+        ordered.update(layer)
+        if len(ordered) == before:
+            raise RuntimeError("S1 could not extend both priority orders")
+    return r, o
 
 
-def _terminal_sinks(
-    graph: Mapping[StudentId, Set[StudentId]], satisfied: Set[StudentId]
-) -> List[Set[StudentId]]:
-    sinks: List[Set[StudentId]] = []
-    for component in _strongly_connected_components(graph):
-        if component.issubset(satisfied) and all(
-            graph[student].issubset(component) for student in component
-        ):
-            sinks.append(component)
-    return sinks
-
-
-def _extend_priority(
-    priority: Sequence[StudentId],
-    unsatisfied: Set[StudentId],
-    graph: Mapping[StudentId, Set[StudentId]],
-    unassigned: Set[StudentId],
-) -> List[StudentId]:
-    extended = [student for student in priority if student in unsatisfied]
-    ordered = set(extended)
-    while ordered != unassigned:
-        new_layer = {
-            student
-            for student in unassigned - ordered
-            if not graph[student].isdisjoint(ordered)
-        }
-        if not new_layer:
-            raise RuntimeError("priority extension stalled before ordering all students")
-        extended.extend(student for student in priority if student in new_layer)
-        ordered.update(new_layer)
-    return extended
+def _move_cycles_last(students, cycles):
+    """Move each cycle to the end of R, preserving R within each cycle."""
+    if not cycles:
+        raise RuntimeError("the reduced graph contains no cycle")
+    position = {i: k for k, cycle in enumerate(cycles, 1) for i in cycle}
+    return sorted(students, key=lambda i: position.get(i, 0))
 
 
 def _functional_cycles(
@@ -302,41 +282,48 @@ def _ordered_cycle(
 
 
 def _strongly_connected_components(
-    graph: Mapping[StudentId, Set[StudentId]],
-) -> List[Set[StudentId]]:
+    graph: Mapping[int, Set[int]],
+) -> List[Set[int]]:
+    """Iterative Tarjan traversal for paths through both sides of the graph."""
     index = 0
-    indices: Dict[StudentId, int] = {}
-    lowlink: Dict[StudentId, int] = {}
-    stack: List[StudentId] = []
-    on_stack: Set[StudentId] = set()
-    components: List[Set[StudentId]] = []
+    indices: Dict[int, int] = {}
+    lowlink: Dict[int, int] = {}
+    stack: List[int] = []
+    on_stack: Set[int] = set()
+    components: List[Set[int]] = []
 
-    def visit(node: StudentId) -> None:
+    def enter(node):
         nonlocal index
-        indices[node] = index
-        lowlink[node] = index
+        indices[node] = lowlink[node] = index
         index += 1
         stack.append(node)
         on_stack.add(node)
+        return node, iter(graph[node])
 
-        for neighbor in graph[node]:
-            if neighbor not in indices:
-                visit(neighbor)
-                lowlink[node] = min(lowlink[node], lowlink[neighbor])
-            elif neighbor in on_stack:
-                lowlink[node] = min(lowlink[node], indices[neighbor])
-
-        if lowlink[node] == indices[node]:
-            component: Set[StudentId] = set()
-            while True:
-                member = stack.pop()
-                on_stack.remove(member)
-                component.add(member)
-                if member == node:
-                    break
-            components.append(component)
-
-    for node in graph:
-        if node not in indices:
-            visit(node)
+    for root in graph:
+        if root in indices:
+            continue
+        frames = [enter(root)]
+        while frames:
+            node, edges = frames[-1]
+            neighbor = next(edges, None)
+            if neighbor is not None:
+                if neighbor not in indices:
+                    frames.append(enter(neighbor))
+                elif neighbor in on_stack:
+                    lowlink[node] = min(lowlink[node], indices[neighbor])
+                continue
+            frames.pop()
+            if frames:
+                parent = frames[-1][0]
+                lowlink[parent] = min(lowlink[parent], lowlink[node])
+            if lowlink[node] == indices[node]:
+                component = set()
+                while True:
+                    member = stack.pop()
+                    on_stack.remove(member)
+                    component.add(member)
+                    if member == node:
+                        break
+                components.append(component)
     return components

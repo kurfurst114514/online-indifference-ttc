@@ -102,7 +102,7 @@ def closed_partition(instance, commitments):
     matching = {}
     for _,group,execute in commitments:
         if execute:
-            partial,_ = trade(instance, group, set(), [])
+            partial,_ = trade(instance, group, set())
         else:
             partial = {i:instance.endowments[i] for i in group}
         matching.update(partial)
